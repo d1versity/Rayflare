@@ -70,9 +70,24 @@ local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
 local Workspace = game:GetService("Workspace")
 local VirtualInputManager = game:GetService("VirtualInputManager")
+local GuiService = game:GetService("GuiService")
 
 local LocalPlayer = Players.LocalPlayer
 local Camera = Workspace.CurrentCamera
+
+
+local function GetDPIScale()
+    local ok, screen = pcall(function()
+        return GuiService:GetScreenResolution()
+    end)
+    if ok and screen and screen.X > 0 and screen.Y > 0 then
+        local vp = Workspace.CurrentCamera.ViewportSize
+        if vp.X > 0 and vp.Y > 0 then
+            return screen.X / vp.X, screen.Y / vp.Y
+        end
+    end
+    return 1, 1
+end
 
 if Drawing then
     Rayflare.FOVCircle = Drawing.new("Circle")
@@ -103,9 +118,11 @@ local function SimulateClick()
         else
             pcall(function()
                 local center = Camera.ViewportSize / 2
-                VirtualInputManager:SendMouseButtonEvent(center.X, center.Y, 0, true, game, 0)
+                -- DPI: SendMouseButtonEvent expects physical pixels, so scale up
+                local dpiX, dpiY = GetDPIScale()
+                VirtualInputManager:SendMouseButtonEvent(center.X * dpiX, center.Y * dpiY, 0, true, game, 0)
                 task.wait(0.03)
-                VirtualInputManager:SendMouseButtonEvent(center.X, center.Y, 0, false, game, 0)
+                VirtualInputManager:SendMouseButtonEvent(center.X * dpiX, center.Y * dpiY, 0, false, game, 0)
             end)
         end
     end)
@@ -151,6 +168,7 @@ local function IsValidTarget(player, mousePos)
     local screenPos, onScreen = Camera:WorldToViewportPoint(targetPart.Position)
     if not onScreen then return false end
     
+    -- Both in logical space; FOV.Radius is also treated as logical
     local dist = (Vector2.new(screenPos.X, screenPos.Y) - mousePos).Magnitude
     if dist > Rayflare.Settings.FOV.Radius then return false end
     
@@ -308,14 +326,18 @@ function Rayflare:Load()
     end)
 
     self.Connections.RenderLoop = RunService.RenderStepped:Connect(function(deltaTime)
+        -- Logical (viewport) mouse position. Drawing needs physical.
         local mousePos = UserInputService:GetMouseLocation()
+        local dpiX, dpiY = GetDPIScale()
 
         if self.FOVCircle then
             if self.Settings.Enabled and self.Settings.FOV.Visible then
                 self.FOVCircle.Visible = true
                 self.FOVCircle.Transparency = 1
-                self.FOVCircle.Radius = self.Settings.FOV.Radius
-                self.FOVCircle.Position = mousePos
+                -- Radius was tuned in logical space; scale to drawing pixels
+                self.FOVCircle.Radius = self.Settings.FOV.Radius * dpiX
+                -- Position must also be scaled into physical pixels
+                self.FOVCircle.Position = Vector2.new(mousePos.X * dpiX, mousePos.Y * dpiY)
                 
                 if self.Settings.FOV.Chroma then
                     self.FOVCircle.Color = Color3.fromHSV(os.clock() % 5 / 5, 1, 1)
@@ -396,18 +418,25 @@ function Rayflare:Load()
                 if mousemoverel then
                     local screenPos, onScreen = Camera:WorldToViewportPoint(predictedPos)
                     if onScreen then
+                        -- Both mousePos and screenPos are logical; delta is logical.
                         local deltaX = screenPos.X - mousePos.X
                         local deltaY = screenPos.Y - mousePos.Y
                         
+                        -- mousemoverel consumes PHYSICAL pixels. Convert the
+                        -- logical delta into physical pixels so cursor aim
+                        -- lands precisely on the target at any DPI.
+                        local physDeltaX = deltaX * dpiX
+                        local physDeltaY = deltaY * dpiY
+                        
                         if self.Settings.Smoothness <= 0 then
-                            mousemoverel(deltaX, deltaY)
+                            mousemoverel(physDeltaX, physDeltaY)
                         else
                             local smoothFactor = self.Settings.Smoothness
-                            local moveX = deltaX / smoothFactor
-                            local moveY = deltaY / smoothFactor
+                            local moveX = physDeltaX / smoothFactor
+                            local moveY = physDeltaY / smoothFactor
                             
-                            if math.abs(deltaX) > 0 and math.abs(deltaX) <= smoothFactor then moveX = deltaX end
-                            if math.abs(deltaY) > 0 and math.abs(deltaY) <= smoothFactor then moveY = deltaY end
+                            if math.abs(physDeltaX) > 0 and math.abs(physDeltaX) <= smoothFactor then moveX = physDeltaX end
+                            if math.abs(physDeltaY) > 0 and math.abs(physDeltaY) <= smoothFactor then moveY = physDeltaY end
                             
                             mousemoverel(moveX, moveY)
                         end
